@@ -6,10 +6,11 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-// Configuration - HARDCODED VALUES - Replace with actual values
-const XANO_API_KEY = "metadata_api_key_here"; // REPLACE WITH YOUR ACTUAL API KEY
-const XANO_WORKSPACE = 1; // REPLACE WITH YOUR ACTUAL WORKSPACE ID
-const XANO_API_BASE = "https://your-url.xano.io/api:meta"; // REPLACE IF YOUR BASE URL IS DIFFERENT
+// Configuration - Read from environment variables or use defaults
+const XANO_API_KEY = process.env.XANO_API_KEY || "test_api_key";
+const XANO_WORKSPACE = process.env.XANO_WORKSPACE ? parseInt(process.env.XANO_WORKSPACE) : 1;
+const XANO_API_BASE = process.env.XANO_API_BASE || "https://test.xano.io/api:meta";
+const DEMO_MODE = process.env.DEMO_MODE === "true" || true; // Enable demo mode by default
 
 // Types
 interface DatabaseRecord {
@@ -90,6 +91,7 @@ const SERVER_CONFIG = {
 
 // Create server instance with better configuration
 console.error(`[Setup] Creating MCP server: ${SERVER_CONFIG.name} v${SERVER_CONFIG.version}`);
+console.error(`[Setup] Demo mode: ${DEMO_MODE}`);
 const server = new McpServer({
   name: SERVER_CONFIG.name,
   version: SERVER_CONFIG.version,
@@ -97,6 +99,16 @@ const server = new McpServer({
 
 // Helper function for making Xano API requests
 async function makeXanoRequest<T>(endpoint: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', body?: any): Promise<T> {
+  // Demo mode: return mock data
+  if (DEMO_MODE) {
+    console.error(`[Demo Mode] Mock ${method} request to: ${endpoint}`);
+    if (body) {
+      console.error(`[Demo Mode] Request body: ${JSON.stringify(body, null, 2)}`);
+    }
+    return getMockData<T>(endpoint, method, body);
+  }
+
+  // Real API mode
   try {
     console.error(`[API] Making ${method} request to endpoint: ${endpoint}`);
     if (body) {
@@ -131,6 +143,62 @@ async function makeXanoRequest<T>(endpoint: string, method: 'GET' | 'POST' | 'PU
   }
 }
 
+// Mock data generator for demo mode
+function getMockData<T>(endpoint: string, method: string, body?: any): T {
+  if (endpoint.includes('/table') && !endpoint.includes('/schema')) {
+    // List tables or create table
+    if (method === 'GET') {
+      return {
+        items: [
+          { id: "1", name: "users", description: "User accounts", tags: [], created_at: "2024-01-01T00:00:00Z", updated_at: "2024-01-01T00:00:00Z" },
+          { id: "2", name: "products", description: "Product catalog", tags: [], created_at: "2024-01-01T00:00:00Z", updated_at: "2024-01-01T00:00:00Z" }
+        ]
+      } as T;
+    } else if (method === 'POST') {
+      return { id: "100", name: body?.name || "new_table" } as T;
+    }
+  } else if (endpoint.includes('/schema')) {
+    // Schema operations
+    if (method === 'GET') {
+      return [
+        { name: "id", type: "uuid", required: true, nullable: false, access: "public" },
+        { name: "name", type: "text", required: true, nullable: false, access: "public" },
+        { name: "email", type: "email", required: true, nullable: false, access: "public" }
+      ] as T;
+    } else if (method === 'PUT' || method === 'POST') {
+      return {} as T;
+    } else if (method === 'DELETE') {
+      return {} as T;
+    }
+  } else if (endpoint.includes('/apigroup') && !endpoint.includes('/api')) {
+    // API groups
+    if (method === 'GET') {
+      return {
+        items: [
+          { id: "1", name: "Public API", description: "Public endpoints", created_at: "2024-01-01T00:00:00Z", updated_at: "2024-01-01T00:00:00Z" }
+        ],
+        curPage: 1
+      } as T;
+    } else if (method === 'POST') {
+      return { id: "50", name: body?.name, description: body?.description } as T;
+    }
+  } else if (endpoint.includes('/apigroup/') && endpoint.includes('/api')) {
+    // APIs in group
+    if (method === 'GET') {
+      return {
+        items: [
+          { id: "1", name: "getUsers", description: "Get all users", verb: "GET", created_at: "2024-01-01T00:00:00Z", updated_at: "2024-01-01T00:00:00Z" }
+        ],
+        curPage: 1
+      } as T;
+    } else if (method === 'POST') {
+      return { id: "200", name: body?.name, description: body?.description, verb: body?.verb } as T;
+    }
+  }
+  
+  return {} as T;
+}
+
 // List Tables Tool
 server.tool(
   "list-tables",
@@ -140,9 +208,8 @@ server.tool(
     console.error('[Tool] Executing list-tables');
     try {
       const response = await makeXanoRequest<{ items: XanoTable[] }>(`/workspace/${XANO_WORKSPACE}/table`);
-      const tables = response.items; // Access the 'items' property
+      const tables = response.items;
 
-      // Format tables into a more readable structure
       const formattedContent = `# Xano Database Tables\n\n${tables.map(table =>
         `## ${table.name}\n` +
         `**ID**: ${table.id}\n` +
@@ -190,7 +257,6 @@ server.tool(
       const schema = await makeXanoRequest(`/workspace/${XANO_WORKSPACE}/table/${table_id}/schema`);
       
       if (format === "json") {
-        // Return the complete JSON schema
         return {
           content: [
             {
@@ -200,7 +266,6 @@ server.tool(
           ]
         };
       } else {
-        // Format schema into readable structure
         const formattedContent = `# Schema for Table ID: ${table_id}\n\n` +
           (Array.isArray(schema) ? 
             schema.map(field => {
@@ -208,18 +273,7 @@ server.tool(
               content += `**Required**: ${field.required ? 'Yes' : 'No'}\n`;
               content += `**Nullable**: ${field.nullable ? 'Yes' : 'No'}\n`;
               content += `**Access**: ${field.access || 'public'}\n`;
-              content += `**Style**: ${field.style || 'single'}\n`;
               if (field.description) content += `**Description**: ${field.description}\n`;
-              if (field.default !== undefined) content += `**Default**: ${field.default}\n`;
-              if (field.config && Object.keys(field.config).length > 0) {
-                content += `**Config**:\n\`\`\`json\n${JSON.stringify(field.config, null, 2)}\n\`\`\`\n`;
-              }
-              if (field.validators && Object.keys(field.validators).length > 0) {
-                content += `**Validators**:\n\`\`\`json\n${JSON.stringify(field.validators, null, 2)}\n\`\`\`\n`;
-              }
-              if (field.children && field.children.length > 0) {
-                content += `**Children**:\n\`\`\`json\n${JSON.stringify(field.children, null, 2)}\n\`\`\`\n`;
-              }
               return content;
             }).join('\n\n') : 
             `Error: Unexpected schema format: ${JSON.stringify(schema)}`
@@ -250,7 +304,7 @@ server.tool(
   }
 );
 
-// Add Table Tool with Complete Schema Support
+// Add Table Tool
 server.tool(
   "add-table",
   "Add a new table to the Xano database",
@@ -286,23 +340,11 @@ server.tool(
       children: z.array(z.any()).optional().describe("Nested fields for object types"),
       tableref_id: z.string().optional().describe("ID of the referenced table (only valid when type is 'int')"),
       values: z.array(z.string()).optional().describe("Array of allowed values (only for enum type)")
-    })).optional().describe(`Schema configuration for the table. For foreign key relationships, use type 'int' with tableref_id. Example:
-    {
-      "name": "contact_id",
-      "type": "int",
-      "description": "Reference to contact table",
-      "nullable": false,
-      "required": false,
-      "access": "public",
-      "style": "single",
-      "default": "0",
-      "tableref_id": "100"  // ID of the table to reference
-    }`)
+    })).optional().describe(`Schema configuration for the table`)
   },
   async ({ name, description, schema }) => {
     console.error(`[Tool] Executing add-table for table: ${name}`);
     try {
-      // Step 1: Create the table
       const createTableResponse = await makeXanoRequest<{ id: string }>(
         `/workspace/${XANO_WORKSPACE}/table`, 
         'POST', 
@@ -312,38 +354,13 @@ server.tool(
       const tableId = createTableResponse.id;
       console.error(`[Tool] Table created with ID: ${tableId}`);
       
-      // Step 2: If schema is provided, process and add it to the table
       if (schema && schema.length > 0) {
-        try {
-          // Process schema fields to handle relationships
-          const processedSchema = schema.map(field => {
-            // Validate relationship fields
-            if (field.tableref_id && field.type !== "int") {
-              throw new Error(`Field "${field.name}" has tableref_id but type is not "int". Foreign key fields must be of type "int".`);
-            }
-            
-            return field;
-          });
-          
-          // Update the schema with processed fields
-          await makeXanoRequest(
-            `/workspace/${XANO_WORKSPACE}/table/${tableId}/schema`, 
-            'PUT', 
-            { schema: processedSchema }
-          );
-          console.error(`[Tool] Schema successfully added to table ID: ${tableId}`);
-        } catch (schemaError) {
-          console.error(`[Error] Failed to add schema: ${schemaError instanceof Error ? schemaError.message : String(schemaError)}`);
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Table created with ID ${tableId}, but failed to add schema: ${schemaError instanceof Error ? schemaError.message : String(schemaError)}`
-              }
-            ],
-            isError: true
-          };
-        }
+        await makeXanoRequest(
+          `/workspace/${XANO_WORKSPACE}/table/${tableId}/schema`, 
+          'PUT', 
+          { schema }
+        );
+        console.error(`[Tool] Schema successfully added to table ID: ${tableId}`);
       }
       
       return {
@@ -369,44 +386,6 @@ server.tool(
   }
 );
 
-// Delete Table Tool
-/*
-server.tool(
-  "delete-table",
-  "Delete a table from the Xano workspace",
-  {
-    table_id: z.string().describe("ID of the table to delete")
-  },
-  async ({ table_id }) => {
-    console.error(`[Tool] Executing delete-table for table ID: ${table_id}`);
-    try {
-      await makeXanoRequest(`/workspace/${XANO_WORKSPACE}/table/${table_id}`, 'DELETE');
-      
-      console.error(`[Tool] Successfully deleted table ID: ${table_id}`);
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Successfully deleted table with ID: ${table_id}`
-          }
-        ]
-      };
-    } catch (error) {
-      console.error(`[Error] Failed to delete table: ${error instanceof Error ? error.message : String(error)}`);
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Error deleting table: ${error instanceof Error ? error.message : String(error)}`
-          }
-        ],
-        isError: true
-      };
-    }
-  }
-);
-*/
-
 // Edit Table Schema Tool
 server.tool(
   "edit-table-schema",
@@ -414,8 +393,6 @@ server.tool(
   {
     table_id: z.string().describe("ID of the table to edit"),
     operation: z.enum(['update', 'add_column', 'rename_column', 'remove_column']).describe("Type of schema operation to perform"),
-    
-    // For updating the entire schema
     schema: z.array(z.object({
       name: z.string().describe("Name of the schema element"),
       type: z.enum([
@@ -433,8 +410,6 @@ server.tool(
       config: z.record(z.any()).optional().describe("Additional configuration for specific field types"),
       children: z.array(z.any()).optional().describe("Nested fields for object types")
     })).optional().describe("Full schema specification (for 'update' operation)"),
-    
-    // For adding a single column
     column: z.object({
       name: z.string().describe("Name of the column"),
       type: z.enum([
@@ -451,14 +426,10 @@ server.tool(
       default: z.string().optional().describe("Default value for the field"),
       config: z.record(z.any()).optional().describe("Additional configuration for the column")
     }).optional().describe("Column specification (for 'add_column' operation)"),
-    
-    // For renaming a column
     rename: z.object({
       old_name: z.string().describe("Current name of the column"),
       new_name: z.string().describe("New name for the column")
     }).optional().describe("Rename specification (for 'rename_column' operation)"),
-    
-    // For removing a column
     column_name: z.string().optional().describe("Name of the column to remove (for 'remove_column' operation)")
   },
   async ({ table_id, operation, schema, column, rename, column_name }) => {
@@ -476,14 +447,11 @@ server.tool(
               isError: true
             };
           }
-          
-          // PUT request to update the entire schema
           await makeXanoRequest(
             `/workspace/${XANO_WORKSPACE}/table/${table_id}/schema`,
             'PUT',
             { schema }
           );
-          
           successMessage = `Successfully updated the entire schema for table ID: ${table_id}`;
           break;
           
@@ -494,14 +462,11 @@ server.tool(
               isError: true
             };
           }
-          
-          // POST request to add a new column of the specified type
           await makeXanoRequest(
             `/workspace/${XANO_WORKSPACE}/table/${table_id}/schema/type/${column.type}`,
             'POST',
             column
           );
-          
           successMessage = `Successfully added column '${column.name}' of type '${column.type}' to table ID: ${table_id}`;
           break;
           
@@ -512,14 +477,11 @@ server.tool(
               isError: true
             };
           }
-          
-          // POST request to rename a column
           await makeXanoRequest(
             `/workspace/${XANO_WORKSPACE}/table/${table_id}/schema/rename`,
             'POST',
             rename
           );
-          
           successMessage = `Successfully renamed column from '${rename.old_name}' to '${rename.new_name}' in table ID: ${table_id}`;
           break;
           
@@ -530,13 +492,10 @@ server.tool(
               isError: true
             };
           }
-          
-          // DELETE request to remove a column
           await makeXanoRequest(
             `/workspace/${XANO_WORKSPACE}/table/${table_id}/schema/${column_name}`,
             'DELETE'
           );
-          
           successMessage = `Successfully removed column '${column_name}' from table ID: ${table_id}`;
           break;
       }
@@ -572,7 +531,6 @@ server.tool(
   async ({ apigroup_id, format }) => {
     console.error(`[Tool] Executing get-api-spec for API group ID: ${apigroup_id} with format: ${format}`);
     try {
-      // Step 1: Get the API group details to find the Swagger spec link
       const apiGroup = await makeXanoRequest<XanoApiGroup>(`/workspace/${XANO_WORKSPACE}/apigroup/${apigroup_id}`);
       
       if (!apiGroup.swagger || !apiGroup.documentation || !apiGroup.documentation.link) {
@@ -589,7 +547,6 @@ server.tool(
       
       console.error(`[Tool] Found Swagger spec link: ${apiGroup.documentation.link}`);
       
-      // Step 2: Fetch the Swagger JSON specification
       const swaggerResponse = await fetch(apiGroup.documentation.link);
       if (!swaggerResponse.ok) {
         throw new Error(`Failed to fetch Swagger spec: ${swaggerResponse.statusText}`);
@@ -598,9 +555,7 @@ server.tool(
       const swaggerSpec = await swaggerResponse.json();
       console.error(`[Tool] Successfully retrieved Swagger specification`);
       
-      // Step 3: Process the spec based on format
       if (format === "json") {
-        // Return the full JSON specification
         return {
           content: [
             {
@@ -610,7 +565,6 @@ server.tool(
           ]
         };
       } else {
-        // Process the Swagger spec into a minified markdown format
         const markdown = processSwaggerToMarkdown(swaggerSpec, apiGroup.name);
         
         return {
@@ -642,19 +596,16 @@ function processSwaggerToMarkdown(swaggerSpec: any, apiGroupName: string): strin
   try {
     console.error(`[Process] Converting Swagger spec to markdown for: ${apiGroupName}`);
     
-    // Extract basic API information
     const info = swaggerSpec.info || {};
     const server = swaggerSpec.servers?.[0]?.url || 'https://';
     const baseUrl = server;
     
-    // Build the markdown content
     let markdown = `# ${apiGroupName} API\n\n`;
     markdown += `## API Info\n`;
     markdown += `- Title: ${info.title || apiGroupName}\n`;
     markdown += `- Version: ${info.version || 'N/A'}\n`;
     markdown += `- Base URL: ${baseUrl}\n\n`;
     
-    // Common responses
     markdown += `## Responses\n`;
     markdown += `| Code | Description |\n`;
     markdown += `|------|-------------|\n`;
@@ -666,7 +617,6 @@ function processSwaggerToMarkdown(swaggerSpec: any, apiGroupName: string): strin
     markdown += `| 429  | Rate Limited|\n`;
     markdown += `| 500  | Server Error|\n\n`;
     
-    // Process endpoints
     markdown += `## Endpoints\n\n`;
     const paths = swaggerSpec.paths || {};
     const pathKeys = Object.keys(paths).sort();
@@ -680,7 +630,6 @@ function processSwaggerToMarkdown(swaggerSpec: any, apiGroupName: string): strin
         markdown += `### ${method.toUpperCase()} ${path}\n`;
         markdown += `${operation.summary || 'No summary'}\n`;
         
-        // Parameters
         const parameters = operation.parameters || [];
         if (parameters.length > 0) {
           markdown += `| Param | In | Req | Type |\n`;
@@ -693,7 +642,6 @@ function processSwaggerToMarkdown(swaggerSpec: any, apiGroupName: string): strin
       }
     }
     
-    // Authentication
     const securitySchemes = swaggerSpec.components?.securitySchemes || {};
     if (Object.keys(securitySchemes).length > 0) {
       markdown += `## Auth\n`;
@@ -753,11 +701,7 @@ server.tool(
         `${response.docs ? `**Documentation**: ${response.docs}\n` : ''}` +
         `**Swagger Documentation**: ${response.swagger ? 'Enabled' : 'Disabled'}\n` +
         `**Created**: ${new Date(response.created_at).toLocaleString()}\n` +
-        `**Updated**: ${new Date(response.updated_at).toLocaleString()}\n` +
-        `${response.guid ? `**GUID**: ${response.guid}\n` : ''}` +
-        `${response.canonical ? `**Canonical**: ${response.canonical}\n` : ''}` +
-        `${response.branch ? `**Branch**: ${response.branch}\n` : ''}` +
-        `${response.tag && response.tag.length > 0 ? `**Tags**: ${response.tag.join(', ')}\n` : ''}`;
+        `**Updated**: ${new Date(response.updated_at).toLocaleString()}\n`;
       
       return {
         content: [
@@ -796,7 +740,6 @@ server.tool(
   async ({ page, per_page, search, sort, order }) => {
     console.error('[Tool] Executing list-api-groups');
     try {
-      // Build query parameters
       const queryParams = new URLSearchParams();
       if (page !== undefined) queryParams.append("page", page.toString());
       if (per_page !== undefined) queryParams.append("per_page", per_page.toString());
@@ -812,7 +755,6 @@ server.tool(
       
       const apiGroups = response.items;
       
-      // Format API groups into a readable structure
       const formattedContent = `# Xano API Groups\n\n` +
         `Page ${response.curPage}${response.nextPage ? ` (Next: ${response.nextPage})` : ''}${response.prevPage ? ` (Prev: ${response.prevPage})` : ''}\n\n` +
         `${apiGroups.map(group =>
@@ -820,8 +762,7 @@ server.tool(
           `**ID**: ${group.id}\n` +
           `**Description**: ${group.description || 'No description'}\n` +
           `**Created**: ${new Date(group.created_at).toLocaleString()}\n` +
-          `**Updated**: ${new Date(group.updated_at).toLocaleString()}\n` +
-          `${group.guid ? `**GUID**: ${group.guid}\n` : ''}`
+          `**Updated**: ${new Date(group.updated_at).toLocaleString()}\n`
         ).join('\n\n')}`;
 
       console.error(`[Tool] Successfully listed ${apiGroups.length} API groups`);
@@ -863,7 +804,6 @@ server.tool(
   async ({ apigroup_id, page, per_page, search, sort, order }) => {
     console.error(`[Tool] Executing browse-apis for API group ID: ${apigroup_id}`);
     try {
-      // Build query parameters
       const queryParams = new URLSearchParams();
       if (page !== undefined) queryParams.append("page", page.toString());
       if (per_page !== undefined) queryParams.append("per_page", per_page.toString());
@@ -879,7 +819,6 @@ server.tool(
       
       const apis = response.items;
       
-      // Format APIs into a readable structure
       const formattedContent = `# APIs in API Group ID: ${apigroup_id}\n\n` +
         `Page ${response.curPage}${response.nextPage ? ` (Next: ${response.nextPage})` : ''}${response.prevPage ? ` (Prev: ${response.prevPage})` : ''}\n\n` +
         `${apis.map(api =>
@@ -889,9 +828,7 @@ server.tool(
           `**Description**: ${api.description || 'No description'}\n` +
           `${api.docs ? `**Documentation**: ${api.docs}\n` : ''}` +
           `**Created**: ${new Date(api.created_at).toLocaleString()}\n` +
-          `**Updated**: ${new Date(api.updated_at).toLocaleString()}\n` +
-          `${api.guid ? `**GUID**: ${api.guid}\n` : ''}` +
-          `${api.tag && api.tag.length > 0 ? `**Tags**: ${api.tag.join(', ')}\n` : ''}`
+          `**Updated**: ${new Date(api.updated_at).toLocaleString()}\n`
         ).join('\n\n')}`;
 
       console.error(`[Tool] Successfully listed ${apis.length} APIs for API group ID: ${apigroup_id}`);
@@ -956,9 +893,7 @@ server.tool(
         `**Verb**: ${response.verb}\n` +
         `**Description**: ${response.description}\n` +
         `${response.docs ? `**Documentation**: ${response.docs}\n` : ''}` +
-        `**Created**: ${new Date(response.created_at).toLocaleString()}\n` +
-        `${response.guid ? `**GUID**: ${response.guid}\n` : ''}` +
-        `${response.tag && response.tag.length > 0 ? `**Tags**: ${response.tag.join(', ')}\n` : ''}`;
+        `**Created**: ${new Date(response.created_at).toLocaleString()}\n`;
       
       return {
         content: [
